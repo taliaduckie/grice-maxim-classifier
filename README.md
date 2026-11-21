@@ -1,5 +1,7 @@
 # Grice Maxim Classifier
 
+**Results status:** The older 0.91 and ~0.77 macro-F1 figures are withdrawn. See [Withdrawn numbers](#withdrawn-numbers) and the [frozen test results](#results-on-the-frozen-test-sets). The natural-domain estimate is provisional.
+
 A transformer-based classifier for detecting Gricean maxim violations
 in natural language utterances.
 
@@ -167,6 +169,22 @@ python src/app.py
 # FastAPI backend
 python src/api.py
 '''
+
+## Reproducing and checking results
+
+The fast CI lane runs the repository tests except for the optional
+training, error-analysis, prediction, and LLM-annotation modules, with no model downloads or API keys. To run it locally:
+
+```sh
+python -m pip install -r requirements-test.txt
+python -m pytest -q -rs --ignore=tests/test_training_utils.py --ignore=tests/test_error_analysis.py --ignore=tests/test_llm_annotate.py --ignore=tests/test_predict.py
+```
+
+Install the full requirements and the optional Anthropic SDK to run the full suite.
+When archiving a new run, keep the commit SHA, Python version, environment
+snapshot (`python -m pip freeze`), model/checkpoint ID, training metadata,
+test manifest, and evaluation output together. This documents a new run; it
+does not reconstruct missing environment details for older scores.
 
 ## Project structure
 
