@@ -181,6 +181,20 @@ python -m pytest -q -rs --ignore=tests/test_training_utils.py --ignore=tests/tes
 ```
 
 Install the full requirements and the optional Anthropic SDK to run the full suite.
+Before labeling/finalizing the rebuilt natural set, run a read-only overlap
+audit of candidate answers against both columns of the training split:
+
+```sh
+python src/finalize_test_set.py --overlap-report
+```
+
+Use `--sheet PATH` to audit a different candidate or a finalized v2 file.
+The report counts affected candidate rows, unique answers, and unique training
+rows; it ignores case, whitespace and surrounding double quotes. It does not
+check paraphrases, shared threads, or other forms of leakage. An audit of the
+finalized v2 file against the post-finalization training split should show zero
+matches before retraining.
+
 When archiving a new run, keep the commit SHA, Python version, environment
 snapshot (`python -m pip freeze`), model/checkpoint ID, training metadata,
 test manifest, and evaluation output together. This documents a new run; it

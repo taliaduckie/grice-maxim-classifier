@@ -126,3 +126,34 @@ def test_training_rows_matching_test_text_are_removed(tmp_path):
     kept, removed = F.pull_from_training(test_rows, train)
     assert removed == 2
     assert [r["utterance"] for r in kept] == ["unrelated"]
+
+
+def test_overlap_report_counts_both_columns_and_leaves_files_alone(tmp_path):
+    sheet = tmp_path / "sheet.csv"
+    train = tmp_path / "train.csv"
+    write(sheet, [{"utterance": text} for text in
+                  [' "Hit one" ', "HIT ONE", "Hit two", "New", " "]], ["utterance"])
+    write(train, [
+        {"utterance": "hit  one", "context": "hit two"},
+        {"utterance": "else", "context": "HIT TWO"},
+        {"utterance": "new training answer", "context": ""},
+    ], ["utterance", "context"])
+    before = (sheet.read_bytes(), train.read_bytes())
+    report = F.overlap_report(sheet, train)
+    assert report["candidate_rows"] == 5
+    assert report["candidate_rows_matching"] == 3
+    assert report["unique_candidate_answers"] == 3
+    assert report["unique_answers_in_training_utterance"] == 1
+    assert report["unique_answers_in_training_context"] == 1
+    assert report["unique_answers_in_either_training_column"] == 2
+    assert report["training_rows_matching"] == 2   # count dual-field hit once
+    assert (sheet.read_bytes(), train.read_bytes()) == before
+
+
+def test_overlap_report_rejects_missing_training_column(tmp_path):
+    sheet = tmp_path / "sheet.csv"
+    train = tmp_path / "train.csv"
+    write(sheet, [{"utterance": "answer"}], ["utterance"])
+    write(train, [{"utterance": "hit"}], ["utterance"])
+    with pytest.raises(ValueError, match="missing columns: context"):
+        F.overlap_report(sheet, train)

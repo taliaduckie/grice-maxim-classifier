@@ -22,6 +22,7 @@ Outputs:
 Usage:
     python3 src/finalize_test_set.py
     python3 src/finalize_test_set.py --min-annotators 2
+    python3 src/finalize_test_set.py --overlap-report
 """
 
 import argparse
@@ -129,19 +130,68 @@ def write_csv(path, rows, columns):
         w.writerows(rows)
 
 
-def pull_from_training(test_rows, train_path):
-    """Remove training rows whose utterance or context text is a v2 utterance.
+def folded(text):
+    """Match answer text the same way as the v2 training exclusion."""
+    return norm(text).casefold()
 
-    Returns (kept_rows, n_removed). The same comment can be a `context` under
-    the old comment->reply pairing, so matching is on text, not row_id.
-    Case- and whitespace-insensitive: over-removing is the safe direction.
-    """
-    fold = lambda t: norm(t).casefold()
-    texts = {fold(r["utterance"]) for r in test_rows}
+
+def matching_training_rows(test_rows, train_rows):
+    """Return candidate texts, matched answer sets by field, and kept rows."""
+    answers = {folded(row["utterance"]) for row in test_rows} - {""}
+    in_utterance, in_context, kept = set(), set(), []
+    for row in train_rows:
+        utterance, context = folded(row["utterance"]), folded(row["context"])
+        if utterance in answers:
+            in_utterance.add(utterance)
+        if context in answers:
+            in_context.add(context)
+        if utterance not in answers and context not in answers:
+            kept.append(row)
+    return answers, in_utterance, in_context, kept
+
+
+def pull_from_training(test_rows, train_path):
+    """Remove training rows whose utterance or context text is a v2 answer."""
     train = read(train_path)
-    kept = [r for r in train
-            if fold(r["utterance"]) not in texts and fold(r["context"]) not in texts]
+    _, _, _, kept = matching_training_rows(test_rows, train)
     return kept, len(train) - len(kept)
+
+
+def read_audit_rows(path, required):
+    """Reject an empty or wrongly shaped input instead of reporting zero overlap."""
+    with open(path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        missing = required - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"{rel(path)} is missing columns: {', '.join(sorted(missing))}")
+        rows = list(reader)
+    if not rows:
+        raise ValueError(f"{rel(path)} contains no rows")
+    return rows
+
+
+def overlap_report(sheet_path, train_path):
+    """Report normalized answer exposure counts without changing either split."""
+    test_rows = read_audit_rows(sheet_path, {"utterance"})
+    train_rows = read_audit_rows(train_path, {"utterance", "context"})
+    answers, in_utterance, in_context, kept = matching_training_rows(test_rows, train_rows)
+    if not answers:
+        raise ValueError(f"{rel(sheet_path)} contains no nonblank answers")
+    matches = in_utterance | in_context
+    return {
+        "sheet": rel(sheet_path),
+        "sheet_sha256_16": file_hash(sheet_path),
+        "training": rel(train_path),
+        "training_sha256_16": file_hash(train_path),
+        "candidate_rows": len(test_rows),
+        "candidate_rows_matching": sum(folded(r["utterance"]) in matches for r in test_rows),
+        "unique_candidate_answers": len(answers),
+        "unique_answers_in_training_utterance": len(in_utterance),
+        "unique_answers_in_training_context": len(in_context),
+        "unique_answers_in_either_training_column": len(matches),
+        "training_rows": len(train_rows),
+        "training_rows_matching": len(train_rows) - len(kept),
+    }
 
 
 def main():
@@ -157,7 +207,17 @@ def main():
     ap.add_argument("--manifest", default=str(MANIFEST_PATH))
     ap.add_argument("--no-train-pull", action="store_true",
                     help="Do not rewrite corpus_train.csv.")
+    ap.add_argument("--overlap-report", action="store_true",
+                    help="Read-only JSON audit of candidate answers against both training columns.")
     args = ap.parse_args()
+
+    if args.overlap_report:
+        try:
+            print(json.dumps(overlap_report(Path(args.sheet), TRAIN_PATH), indent=2))
+        except (OSError, ValueError) as exc:
+            print(f"Cannot audit overlap: {exc}", file=sys.stderr)
+            return 1
+        return 0
 
     if not args.annotations:
         print(f"No annotation files in {rel(ANNOTATIONS_DIR)}.", file=sys.stderr)
