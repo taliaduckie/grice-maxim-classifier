@@ -195,6 +195,16 @@ check paraphrases, shared threads, or other forms of leakage. An audit of the
 finalized v2 file against the post-finalization training split should show zero
 matches before retraining.
 
+After two independent human annotation exports arrive, validate them before
+measuring agreement. Keep each reviewer's CSV separate; this command checks
+that IDs and text survived export and fields match the annotation guidelines.
+It cannot establish human authorship or independence.
+
+```sh
+python src/validate_annotation_exports.py data/derived/natural_qa_pairs.csv \
+  data/test/annotations/annotator_a.csv data/test/annotations/annotator_b.csv
+```
+
 When archiving a new run, keep the commit SHA, Python version, environment
 snapshot (`python -m pip freeze`), model/checkpoint ID, training metadata,
 test manifest, and evaluation output together. This documents a new run; it
