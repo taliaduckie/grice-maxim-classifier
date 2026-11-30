@@ -87,10 +87,8 @@ def append_annotation(out_path, row, maxim, vtype, confidence, notes):
         raise ValueError(f"violation_type must be one of {VTYPE_CHOICES}")
     if str(confidence) not in {"1", "2", "3", "4", "5"}:
         raise ValueError("confidence must be 1-5")
-    if maxim == "clash" or vtype == "clash":
-        pass  # clash is legal; §4 asks for a note, checked below
-    if vtype == "clash" and not notes.strip():
-        raise ValueError("clash needs a sentence in notes (§4)")
+    if (str(confidence) in {"1", "2", "3"} or maxim == "unlabelable" or vtype == "clash") and not notes.strip():
+        raise ValueError("confidence 1–3, unlabelable and clash require a rationale in notes")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     is_new = not out_path.exists()
@@ -163,8 +161,8 @@ def build_ui(rows, out_path, annotator):
         maxim_in = gr.Radio(MAXIM_CHOICES, label="Maxim (§2 order)")
         vtype_in = gr.Radio(VTYPE_CHOICES, label="Violation type (§3)")
         conf_in = gr.Slider(1, 5, value=3, step=1,
-                            label="Confidence (1-2 routes to adjudication)")
-        notes_in = gr.Textbox(label="Notes (required for clash; use for 'also: <maxim>')")
+                            label="Confidence (1–3 require notes; 1–2 route to adjudication)")
+        notes_in = gr.Textbox(label="Notes (required for confidence 1–3, unlabelable and clash)")
         error_md = gr.Markdown()
         save_btn = gr.Button("Save and next", variant="primary")
 

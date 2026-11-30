@@ -4,20 +4,47 @@
 
 Keyboard-driven, autosaves to localStorage per annotator, exports the same
 CSV schema with maxim / violation_type / confidence / notes filled in.
-Give annotator 2 the same annotator.html file; different initials keep
-their labels separate, and their export is a separate CSV for agreement.py.
+Build one file per reviewer with --reviewer and --out. Item order is shuffled
+by reviewer, and only item text and row IDs are embedded.
 """
-import csv, json, os
+import argparse
+import csv
+import hashlib
+import json
+import random
+from pathlib import Path
 
-SRC = os.path.join("data", "derived", "natural_qa_pairs.csv")
-OUT = "annotator.html"
+from src.labels import MAXIMS, VIOLATION_TYPES
 
-with open(SRC, newline="", encoding="utf-8") as f:
-    rows = list(csv.DictReader(f))
-cols = list(rows[0].keys())
+SRC = Path("data/derived/natural_qa_pairs.csv")
+OUT = Path("annotator.html")
+ITEM_COLUMNS = ("row_id", "context", "utterance")
+EXPORT_COLUMNS = (*ITEM_COLUMNS, "maxim", "violation_type", "confidence_1_to_5", "notes")
 
-payload = json.dumps({"cols": cols, "rows": rows}, ensure_ascii=False)
-payload = payload.replace("</", "<\\/")  # never terminate the script tag
+
+def build_packet(sheet, reviewer):
+    with sheet.open(newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        if not set(ITEM_COLUMNS) <= set(reader.fieldnames or ()):
+            raise ValueError("Candidate sheet needs row_id, context, and utterance.")
+        rows = []
+        ids = set()
+        for row in reader:
+            rid = row["row_id"]
+            if not rid or rid in ids or any(row[k] is None for k in ITEM_COLUMNS):
+                raise ValueError("Candidate sheet has malformed or duplicate IDs.")
+            ids.add(rid)
+            rows.append({k: row[k] for k in ITEM_COLUMNS})
+    if not rows:
+        raise ValueError("Candidate sheet has no items.")
+    digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()[:16]
+    random.Random(f"grice-{digest}-{reviewer}").shuffle(rows)
+    payload = dict(cols=EXPORT_COLUMNS, rows=rows, packet=digest, reviewer=reviewer,
+                   maxims=[*sorted(MAXIMS, key=("Cooperative", "Quality", "Quantity", "Relation", "Manner").index), "unlabelable"],
+                   vtypes=[v for v in VIOLATION_TYPES if v != "none"])
+    # Escaping the less-than sign keeps item text inside the script payload.
+    return TEMPLATE.replace("__DATA__", json.dumps(payload, ensure_ascii=True).replace("<", "\\u003c"))
+
 
 TEMPLATE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
@@ -53,7 +80,7 @@ TEMPLATE = r"""<!doctype html>
   <h1>Natural QA pairs — Gricean annotation</h1>
   <span class="prog" id="prog"></span>
   <span class="spacer" style="flex:1"></span>
-  <label>annotator <input type="text" id="who" placeholder="tbh" maxlength="12"></label>
+  <span id="who"></span>
   <label><input type="checkbox" id="auto" checked> auto-advance</label>
  </div>
  <div class="strip" id="strip"></div>
@@ -62,6 +89,7 @@ TEMPLATE = r"""<!doctype html>
   <div class="ctx" id="ctx"></div>
   <div class="utt" id="utt"></div>
  </div>
+ <p>Decide in order: unlabelable, Relation, Quality, Quantity, Manner, then Cooperative. Use the separate annotation guidelines.</p>
  <div class="row">maxim</div><div class="btns" id="maxims"></div>
  <div class="row">violation type</div><div class="btns" id="vtypes"></div>
  <div class="row">confidence</div><div class="btns" id="confs"></div>
@@ -75,26 +103,35 @@ TEMPLATE = r"""<!doctype html>
   <button id="restore">Restore from exported CSV</button>
   <input type="file" id="file" accept=".csv" hidden>
  </div>
- <div class="hint">Keys: 1&ndash;5 maxim &middot; F/V/O/U violation &middot; Q/W/E/R/T confidence 1&ndash;5 &middot; arrows navigate &middot; Enter = next unlabeled. Everything autosaves per annotator; export whenever.</div>
+ <div class="hint">Keys: 1&ndash;6 maxim &middot; F/V/I/O/C/U violation &middot; Q/W/E/R/T confidence 1&ndash;5 &middot; arrows navigate &middot; Enter = next unlabeled. Notes are required at confidence 1–3, for clash, and for unlabelable. Export a backup before closing; return the CSV when every item is complete.</div>
 </div>
 <script>
 const DATA = __DATA__;
-const MAXIMS=["Cooperative","Quality","Quantity","Relation","Manner"];
-const VTYPES=[["f","flouting"],["v","violating"],["o","opting_out"],["u","unknown"]];
+const MAXIMS=DATA.maxims;
+const VTYPES=DATA.vtypes.map((v,j)=>["fviocu"[j],v]);
 const rows=DATA.rows; let i=0;
 const $=id=>document.getElementById(id);
-const who=()=>($("who").value.trim()||"anon");
-const KEY=()=>"grice_annot_"+who();
+const who=()=>DATA.reviewer;
+const KEY=()=>"grice_annot_"+DATA.packet+"_"+who();
 let ann={};
 function load(){try{ann=JSON.parse(localStorage.getItem(KEY()))||{}}catch(e){ann={}}}
 function save(){try{localStorage.setItem(KEY(),JSON.stringify(ann))}catch(e){}}
 const get=r=>ann[r.row_id]||{};
 function set(r,k,v){ann[r.row_id]=Object.assign({},get(r),{[k]:v});
  if(k==="maxim"&&v==="Cooperative")ann[r.row_id].violation_type="none";
+ if(k==="maxim"&&v==="unlabelable")ann[r.row_id].violation_type="";
  if(k==="maxim"&&v!=="Cooperative"&&get(r).violation_type==="none")delete ann[r.row_id].violation_type;
  save();render();
- if($("auto").checked&&done(r)&&(k==="confidence"))nextUnlabeled();}
-const done=r=>{const a=get(r);return !!(a.maxim&&a.violation_type&&a.confidence)};
+ if($("auto").checked&&done(r)&&k==="confidence")nextUnlabeled();}
+const usesSubtype=m=>m!=="Cooperative"&&m!=="unlabelable";
+const done=r=>{
+ const a=get(r);
+ const validType=a.maxim==="Cooperative"?a.violation_type==="none":
+   a.maxim==="unlabelable"?!a.violation_type:DATA.vtypes.includes(a.violation_type);
+ const needsNote=Number(a.confidence)<=3||a.maxim==="unlabelable"||a.violation_type==="clash";
+ return MAXIMS.includes(a.maxim)&&validType&&["1","2","3","4","5"].includes(a.confidence)&&
+   (!needsNote||(a.notes||"").trim().length>0);
+};
 function mkbtns(el,items,field){el.innerHTML="";items.forEach(([k,v])=>{
  const b=document.createElement("button");b.innerHTML="<kbd>"+k.toUpperCase()+"</kbd>"+v;
  b.onclick=()=>set(rows[i],field,v);b.dataset.v=v;el.appendChild(b);});}
@@ -102,12 +139,11 @@ function render(){
  const r=rows[i],a=get(r);
  const n=rows.filter(done).length;
  $("prog").textContent=n+" / "+rows.length+" labeled";
- $("meta").innerHTML="<span>#"+(i+1)+"</span><span>r/"+r.subreddit+"</span><span>"+r.pairing+"</span>"+
-   (r.seen_in_training==="yes"?"<span class='warn'>seen in training</span>":"");
+ $("meta").textContent="Item "+(i+1);
  $("ctx").textContent=r.context; $("utt").textContent=r.utterance;
  for(const [el,field] of [[ "maxims","maxim"],["vtypes","violation_type"],["confs","confidence"]])
    [...$(el).children].forEach(b=>{b.classList.toggle("sel",a[field]===b.dataset.v);
-     if(el==="vtypes")b.classList.toggle("dim",a.maxim==="Cooperative");});
+     if(el==="vtypes")b.disabled=!usesSubtype(a.maxim);});
  if(document.activeElement!==$("notes"))$("notes").value=a.notes||"";
  [...$("strip").children].forEach((d,j)=>{d.classList.toggle("done",done(rows[j]));d.classList.toggle("cur",j===i);});
 }
@@ -119,38 +155,48 @@ mkbtns($("confs"),[["q","1"],["w","2"],["e","3"],["r","4"],["t","5"]],"confidenc
 rows.forEach((r,j)=>{const d=document.createElement("div");d.onclick=()=>go(j);d.title="#"+(j+1);$("strip").appendChild(d);});
 $("notes").oninput=e=>{set(rows[i],"notes",e.target.value)};
 $("prev").onclick=()=>go(i-1);$("next").onclick=()=>go(i+1);$("skipnext").onclick=nextUnlabeled;
-$("who").value=localStorage.getItem("grice_annot_who")||"";
-$("who").oninput=()=>{localStorage.setItem("grice_annot_who",$("who").value);load();render();};
-$("who").onkeydown=e=>{if(e.key==="Enter")e.target.blur()};
+$("who").textContent="Reviewer: "+who();
 document.addEventListener("keydown",e=>{
  if(e.target===$("notes")){if(e.key==="Escape")$("notes").blur();return}
  if(e.target.tagName==="INPUT")return;
  const r=rows[i],k=e.key.toLowerCase();
- if(k>="1"&&k<="5")set(r,"maxim",MAXIMS[k-1]);
- else if(get(r).maxim!=="Cooperative"&&VTYPES.some(v=>v[0]===k))set(r,"violation_type",VTYPES.find(v=>v[0]===k)[1]);
+ if(k>="1"&&k<="6")set(r,"maxim",MAXIMS[k-1]);
+ else if(usesSubtype(get(r).maxim)&&VTYPES.some(v=>v[0]===k))set(r,"violation_type",VTYPES.find(v=>v[0]===k)[1]);
  else if("qwert".includes(k)&&k)set(r,"confidence",String("qwert".indexOf(k)+1));
  else if(e.key==="ArrowRight")go(i+1);else if(e.key==="ArrowLeft")go(i-1);
  else if(e.key==="Enter")nextUnlabeled();else if(k==="n"){e.preventDefault();$("notes").focus()}
 });
-function csvField(s){s=String(s==null?"":s);return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
+function csvField(s){s=String(s==null?"":s);return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
 $("export").onclick=()=>{
- const cols=DATA.cols.concat(["annotator"]);
+ const cols=DATA.cols;
  const out=[cols.map(csvField).join(",")];
  rows.forEach(r=>{const a=get(r),c=Object.assign({},r);
   c.maxim=a.maxim||"";c.violation_type=a.violation_type||"";
-  c.confidence_1_to_5=a.confidence||"";c.notes=a.notes||"";c.annotator=who();
+  c.confidence_1_to_5=a.confidence||"";c.notes=a.notes||"";
   out.push(cols.map(k=>csvField(c[k])).join(","));});
  const blob=new Blob([out.join("\n")+"\n"],{type:"text/csv"});
  const u=URL.createObjectURL(blob),el=document.createElement("a");
- el.href=u;el.download="natural_qa_annotated_"+who()+".csv";el.click();URL.revokeObjectURL(u);};
+ el.href=u;el.download="natural_qa_annotated_"+who()+".csv";el.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
 $("restore").onclick=()=>$("file").click();
 $("file").onchange=e=>{const f=e.target.files[0];if(!f)return;
  f.text().then(t=>{const recs=parseCSV(t);if(!recs.length)return alert("no rows parsed");
   const hdr=recs[0],idx=Object.fromEntries(hdr.map((h,j)=>[h,j]));
-  let n=0;recs.slice(1).forEach(rec=>{const id=rec[idx.row_id];if(!id)return;
+  const valid=new Map(rows.map(r=>[r.row_id,r])), restored={};
+  const expected=new Set(DATA.cols);
+  if(hdr.length!==expected.size||!hdr.every(k=>expected.delete(k)))
+    return alert("This CSV has unexpected columns.");
+  for(const rec of recs.slice(1)){
+   const id=rec[idx.row_id],row=valid.get(id);
+   if(!row||rec.length!==hdr.length||row.context!==rec[idx.context]||row.utterance!==rec[idx.utterance])
+     return alert("This CSV does not match the packet.");
+   valid.delete(id);
    const a={};["maxim","violation_type","notes"].forEach(k=>{if(rec[idx[k]])a[k]=rec[idx[k]]});
    if(rec[idx.confidence_1_to_5])a.confidence=rec[idx.confidence_1_to_5];
-   if(Object.keys(a).length){ann[id]=a;n++}});
+   if(Object.keys(a).length)restored[id]=a;
+  }
+  if(valid.size) return alert("This CSV is missing packet rows.");
+  if(!confirm("Replace current local labels with this backup?"))return;
+  ann=restored; const n=Object.keys(restored).length;
   save();render();alert("restored labels for "+n+" rows into annotator '"+who()+"'");});};
 function parseCSV(t){const out=[[]];let f="",q=false;
  for(let c=0;c<t.length;c++){const ch=t[c];
@@ -160,12 +206,23 @@ function parseCSV(t){const out=[[]];let f="",q=false;
   else if(ch==="\n"||ch==="\r"){if(ch==="\r"&&t[c+1]==="\n")c++;out.at(-1).push(f);f="";out.push([])}
   else f+=ch}
  if(f!==""||out.at(-1).length)out.at(-1).push(f);
- return out.filter(r=>r.length>1||r[0]!=="");}
+ return out.filter(r=>r.length>1||(r.length===1&&r[0]!==""));}
 load();render();
 </script></body></html>
 """
 
-html = TEMPLATE.replace("__DATA__", payload)
-with open(OUT, "w", encoding="utf-8") as f:
-    f.write(html)
-print(f"wrote {OUT}: {len(rows)} pairs, {os.path.getsize(OUT)//1024}KB")
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sheet", type=Path, default=SRC)
+    parser.add_argument("--reviewer", default="reviewer-a", help="Pseudonym (letters, digits, hyphens)")
+    parser.add_argument("--out", type=Path, default=OUT)
+    args = parser.parse_args()
+    if not args.reviewer.isascii() or not args.reviewer.replace("-", "").isalnum():
+        parser.error("--reviewer must contain only letters, digits or hyphens")
+    args.out.write_text(build_packet(args.sheet, args.reviewer), encoding="utf-8")
+    print(f"wrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()

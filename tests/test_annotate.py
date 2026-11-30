@@ -43,7 +43,7 @@ def test_rejects_out_of_vocabulary_labels(tmp_path):
 def test_cooperative_forces_vtype_none(tmp_path):
     """§3: none is reserved for Cooperative, and Cooperative always gets it."""
     out = tmp_path / "a.csv"
-    append_annotation(out, ROW, "Cooperative", "flouting", 3, "")
+    append_annotation(out, ROW, "Cooperative", "flouting", 4, "")
     assert read(out)[0]["violation_type"] == "none"
 
 
@@ -70,7 +70,7 @@ def test_relation_defaults_to_unknown():
 def test_resume_skips_only_finished_items(tmp_path):
     out = tmp_path / "talia.csv"
     rows = [{"row_id": f"r{i}", "context": "c?", "utterance": "u"} for i in range(6)]
-    append_annotation(out, rows[0], "Manner", "violating", 3, "")
+    append_annotation(out, rows[0], "Manner", "violating", 4, "")
     append_annotation(out, rows[3], "Cooperative", "", 5, "")
     queue = work_order(rows, "talia", done_ids(out))
     assert {r["row_id"] for r in queue} == {"r1", "r2", "r4", "r5"}
@@ -84,3 +84,12 @@ def test_order_is_stable_per_annotator_and_differs_between_them():
     assert a1 == a2          # resuming shows the same order
     assert a1 != b           # two annotators don't share thread sequencing
     assert sorted(a1) == sorted(b)
+
+
+@pytest.mark.parametrize(("maxim", "vtype", "confidence"), [
+    ("unlabelable", "", 5),
+    ("Cooperative", "none", 3),
+])
+def test_required_rationales(tmp_path, maxim, vtype, confidence):
+    with pytest.raises(ValueError, match="notes"):
+        append_annotation(tmp_path / "a.csv", ROW, maxim, vtype, confidence, "")

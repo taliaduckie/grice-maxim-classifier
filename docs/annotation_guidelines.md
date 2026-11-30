@@ -1,6 +1,6 @@
 # Annotation guidelines — Gricean maxim labelling
 
-Version 1.0 · for use with `data/test/test_natural_pending.csv`
+Version 1.0 · for use with `data/derived/natural_qa_pairs.csv` (natural v2)
 
 These guidelines exist so that two people looking at the same exchange reach the
 same label for the same stated reason. If they can't, the label is not a fact
@@ -216,15 +216,40 @@ will be lower and that is expected — it is the harder judgment.
 
 ## 9. Workflow
 
-1. Each annotator copies `data/test/test_natural_pending.csv` to
-   `data/test/annotations/<yourname>.csv` and fills `maxim`,
-   `violation_type`, `confidence_1_to_5`, `notes`. Leave `row_id` untouched.
-2. No discussion until every annotator has finished.
-3. Run `python3 src/agreement.py data/test/annotations/*.csv` for the agreement
-   report and the adjudication sheet.
-4. Adjudicate: for each disagreement, both annotators state their reading; a
-   third party decides, or the item goes to `unknown`. Record the outcome and
-   the reason.
-5. Any convention invented during adjudication is added to §5 and the version
-   number here goes up. Guidelines are an output of annotation, not just an
-   input.
+1. The organizer generates one blinded HTML packet per reviewer from the same
+   `data/derived/natural_qa_pairs.csv` revision. Use reviewer pseudonyms and record
+   the source commit and guideline version privately:
+
+   ```sh
+   mkdir -p /tmp/grice-packets
+   python build_annotator.py --reviewer reviewer-a --out /tmp/grice-packets/reviewer-a.html
+   python build_annotator.py --reviewer reviewer-b --out /tmp/grice-packets/reviewer-b.html
+   ```
+
+   Share each reviewer’s own HTML and these guidelines. Do not send the repository,
+   other reviewers’ judgments, model output, or source/training metadata. The
+   browser packet works offline. Each reviewer should label the ten examples in
+   §8 before checking the answer column; use at least 8/10 on the maxim, discuss
+   calibration only, and settle guideline questions before starting the real set.
+2. Complete all items independently. Export periodically as a local backup and
+   again once the UI shows all items complete. Return the CSV privately. Do not
+   open and re-save it in a spreadsheet; some item text resembles formulas.
+3. Keep the two original CSVs unchanged, separate, and private. Validate them
+   before measuring agreement; confirm independently that the authors were two
+   different humans. Use explicit input paths, never a glob that can pick up
+   older annotations or a model-produced sheet:
+
+   ```sh
+   python src/validate_annotation_exports.py data/derived/natural_qa_pairs.csv \
+     /private/reviewer-a.csv /private/reviewer-b.csv
+   python src/agreement.py /private/reviewer-a.csv /private/reviewer-b.csv \
+     --out /private/adjudication.csv
+   ```
+4. Retain the pre-discussion agreement report. Adjudicate without overwriting
+   either independent export: record the adjudicated label and reasoning
+   separately. Record any new convention and version change; do not silently
+   change the rubric mid-pass.
+5. Do not freeze or retrain until human review and adjudication are complete.
+   Finalize separately with explicit paths and `--min-annotators 2`; audit overlap
+   against the refreshed training split before evaluating. See the README for
+   the overlap audit and its limits.

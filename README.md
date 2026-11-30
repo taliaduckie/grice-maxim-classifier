@@ -195,6 +195,7 @@ check paraphrases, shared threads, or other forms of leakage. An audit of the
 finalized v2 file against the post-finalization training split should show zero
 matches before retraining.
 
+Build the two private, blinded reviewer packets using the [annotation workflow](docs/annotation_guidelines.md#9-workflow).
 After two independent human annotation exports arrive, validate them before
 measuring agreement. Keep each reviewer's CSV separate; this command checks
 that IDs and text survived export and fields match the annotation guidelines.
@@ -202,7 +203,7 @@ It cannot establish human authorship or independence.
 
 ```sh
 python src/validate_annotation_exports.py data/derived/natural_qa_pairs.csv \
-  data/test/annotations/annotator_a.csv data/test/annotations/annotator_b.csv
+  /private/reviewer-a.csv /private/reviewer-b.csv
 ```
 
 When archiving a new run, keep the commit SHA, Python version, environment
