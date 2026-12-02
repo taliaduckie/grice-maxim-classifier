@@ -250,6 +250,20 @@ will be lower and that is expected — it is the harder judgment.
    separately. Record any new convention and version change; do not silently
    change the rubric mid-pass.
 5. Do not freeze or retrain until human review and adjudication are complete.
-   Finalize separately with explicit paths and `--min-annotators 2`; audit overlap
-   against the refreshed training split before evaluating. See the README for
-   the overlap audit and its limits.
+   The adjudication sheet flags maxim or subtype disagreements, confidence 1–2,
+   and any unlabelable judgment. Resolve each flagged row or adjudicate it as
+   `unlabelable` (leave subtype blank). Give a reason in either case. If the
+   agreement command flags nothing, no decision sheet is needed.
+
+   ```sh
+   python src/finalize_test_set.py --strict-review \
+     --annotations /private/reviewer-a.csv /private/reviewer-b.csv \
+     --adjudication /private/adjudication.csv
+   python src/finalize_test_set.py --overlap-report --sheet data/test/test_natural_v2.csv
+   ```
+
+   Use a clean working tree; successful finalization updates the v2 split,
+   training CSV and manifest. The strict check cannot verify that the
+   reviewers are independent humans. Keep the original exports and
+   adjudication reasoning private; report the exclusion count. See the README
+   for the overlap audit and its limits.

@@ -234,12 +234,14 @@ def write_adjudication(per_annotator_maxim, per_annotator_vtype, items, out_path
         missing = len(given) < len(names)
         disagree = len(set(given)) > 1
         vdisagree = len({v for v in vtypes.values() if v}) > 1
-        if not (disagree or vdisagree or low_conf or missing):
+        unlabelable = 'unlabelable' in given
+        if not (disagree or vdisagree or low_conf or missing or unlabelable):
             continue
 
         reason = ("maxim disagreement" if disagree else
                   "violation_type disagreement" if vdisagree else
-                  "low confidence" if low_conf else "incomplete")
+                  "low confidence" if low_conf else
+                  "unlabelable" if unlabelable else "incomplete")
         row = {"row_id": rid, "reason": reason,
                "context": item["context"], "utterance": item["utterance"]}
         for n in names:
@@ -309,7 +311,7 @@ def main():
     else:
         print("Maxim alpha is substantial. Report it with the model results.")
     print(f"Next: adjudicate the {n_adj} flagged items, then fold the resolved")
-    print("labels back into data/test/test_natural.csv.")
+    print("labels into a new natural v2 split with finalize_test_set.py.")
     return 0
 
 

@@ -176,3 +176,32 @@ def test_v2_questions_are_checked_against_both_training_fields(tmp_path):
     kept, removed = F.pull_from_training(F.read(sheet), train)
     assert removed == 2
     assert [r["utterance"] for r in kept] == ["unrelated"]
+
+
+def test_adjudication_cannot_override_minimum_independent_labels():
+    votes = [("a", "Cooperative", "none")]
+    assert F.resolve("x", votes, {"x": ("Cooperative", "none")}, 2) is None
+
+
+def test_strict_review_requires_rationale_for_every_flagged_item(tmp_path):
+    rid = "000000000001"
+    source = tmp_path / "candidate.csv"
+    row = {"row_id": rid, "context": "q?", "utterance": f"a-{rid}"}
+    write(source, [row], ["row_id", "context", "utterance"])
+    a = annotator(tmp_path, "a", {rid: ("Relation", "flouting")})
+    b = annotator(tmp_path, "b", {rid: ("Relation", "unknown")})
+    adj = tmp_path / "adjudication.csv"
+    with pytest.raises(ValueError, match="no decision sheet"):
+        F.verify_review_inputs(source, [a, b], adj)
+    fields = [*row, "adjudicated_maxim", "adjudicated_violation_type",
+              "adjudication_reason"]
+    verdict = dict(row, adjudicated_maxim="unlabelable",
+                   adjudicated_violation_type="", adjudication_reason="")
+    write(adj, [verdict], fields)
+    with pytest.raises(ValueError, match="Incomplete or invalid"):
+        F.verify_review_inputs(source, [a, b], adj)
+    verdict["adjudication_reason"] = "Prior turn does not establish the referent."
+    write(adj, [verdict], fields)
+    assert F.verify_review_inputs(source, [a, b], adj) == {rid: ("unlabelable", "")}
+    with pytest.raises(ValueError, match="distinct"):
+        F.verify_review_inputs(source, [a, a], adj)

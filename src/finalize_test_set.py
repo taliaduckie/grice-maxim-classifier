@@ -38,6 +38,7 @@ from paths import (
     DATA_DIR, MANIFEST_PATH, QA_PAIRS_PATH, TEST_DIR, TRAIN_PATH, rel,
 )
 from provenance import norm
+from validate_annotation_exports import BASE, LABELS, read_index, verify
 
 ANNOTATIONS_DIR = TEST_DIR / "annotations"
 ADJUDICATION_PATH = TEST_DIR / "adjudication_sheet.csv"
@@ -85,14 +86,59 @@ def load_adjudications(path):
     return out
 
 
+
+def verify_review_inputs(sheet_path, paths, adjudication_path):
+    """Require two complete exports and decisions for all flagged items."""
+    paths = [Path(p) for p in paths]
+    if len(paths) != 2:
+        raise ValueError("Strict review needs exactly two independent exports.")
+    a, b = paths
+    if a.stem == b.stem or a.samefile(b) or a.read_bytes() == b.read_bytes():
+        raise ValueError("Strict review needs distinct exports with different names.")
+    source = read_index(Path(sheet_path), BASE)
+    for path in paths:
+        verify(source, path)
+    a_rows, b_rows = [read_index(p, (*BASE, *LABELS)) for p in paths]
+    flagged = set()
+    for rid in source:
+        a_label, b_label = [(r["maxim"].strip(), r["violation_type"].strip())
+                            for r in (a_rows[rid], b_rows[rid])]
+        if (a_label != b_label or "unlabelable" in (a_label[0], b_label[0])
+            or any(r["confidence_1_to_5"].strip() in {"1", "2"}
+                   for r in (a_rows[rid], b_rows[rid]))):
+            flagged.add(rid)
+    if not flagged and not adjudication_path.exists():
+        return {}
+    if not adjudication_path.exists():
+        raise ValueError(f"{len(flagged)} items need adjudication; no decision sheet found.")
+    decision_cols = ("adjudicated_maxim", "adjudicated_violation_type", "adjudication_reason")
+    decisions = read_index(adjudication_path, (*BASE, *decision_cols))
+    if decisions.keys() != flagged:
+        raise ValueError(f"Adjudication sheet does not match flagged items: "
+                         f"{len(flagged - decisions.keys())} missing, "
+                         f"{len(decisions.keys() - flagged)} unexpected.")
+    out = {}
+    for rid, row in decisions.items():
+        if any(row[k] != source[rid][k] for k in BASE[1:]):
+            raise ValueError(f"Adjudication sheet changed item text for {rid}.")
+        maxim, vtype, reason = (row[k].strip() for k in decision_cols)
+        if maxim == "unlabelable":
+            valid = not vtype
+        else:
+            valid = validate(maxim, vtype) is None
+        if not reason or not valid:
+            raise ValueError(f"Incomplete or invalid adjudication for {rid}.")
+        out[rid] = (maxim, vtype)
+    return out
+
 def resolve(rid, votes, adjudicated, min_annotators):
     """Return (maxim, vtype, source, n_annotators) or None if unresolved."""
     n = len(votes)
+    if n < min_annotators:
+        return None
     if rid in adjudicated:
         maxim, vtype = adjudicated[rid]
         return maxim, vtype, "adjudicated", n
-    if n < min_annotators:
-        return None
     maxims = {m for _, m, _ in votes}
     if len(maxims) == 1:
         maxim = maxims.pop()
@@ -208,12 +254,14 @@ def overlap_report(sheet_path, train_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--annotations", nargs="*",
-                    default=sorted(str(p) for p in ANNOTATIONS_DIR.glob("*.csv")))
+    ap.add_argument("--annotations", nargs="+",
+                    help="Explicit reviewer CSV paths (required under --strict-review).")
     ap.add_argument("--adjudication", default=str(ADJUDICATION_PATH))
     ap.add_argument("--sheet", default=str(QA_PAIRS_PATH))
     ap.add_argument("--min-annotators", type=int, default=1,
                     help="Items seen by fewer annotators are left unresolved.")
+    ap.add_argument("--strict-review", action="store_true",
+                    help="Require explicit files, two complete exports and all adjudications.")
     ap.add_argument("--out", default=str(OUT_PATH))
     ap.add_argument("--manifest", default=str(MANIFEST_PATH))
     ap.add_argument("--no-train-pull", action="store_true",
@@ -230,18 +278,31 @@ def main():
             return 1
         return 0
 
+    if args.strict_review:
+        try:
+            if not args.annotations:
+                raise ValueError("Pass both reviewer CSVs explicitly with --annotations.")
+            adjudicated = verify_review_inputs(
+                args.sheet, args.annotations, Path(args.adjudication))
+            args.min_annotators = 2
+        except (OSError, ValueError) as exc:
+            print(f"Cannot freeze natural v2: {exc}", file=sys.stderr)
+            return 1
+    else:
+        adjudicated = load_adjudications(Path(args.adjudication))
+        if not args.annotations:
+            args.annotations = sorted(str(p) for p in ANNOTATIONS_DIR.glob("*.csv"))
     if not args.annotations:
         print(f"No annotation files in {rel(ANNOTATIONS_DIR)}.", file=sys.stderr)
         return 1
 
     sheet = {r["row_id"]: r for r in read(args.sheet)}
     votes = load_annotations(args.annotations)
-    adjudicated = load_adjudications(Path(args.adjudication))
     print(f"Annotators : {', '.join(Path(p).stem for p in args.annotations)}")
     print(f"Sheet items: {len(sheet)}   annotated: {len(votes)}   "
           f"adjudicated: {len(adjudicated)}")
 
-    resolved, unresolved, invalid = [], [], []
+    resolved, unresolved, invalid, excluded = [], [], [], []
     for rid, item in sheet.items():
         result = resolve(rid, votes.get(rid, []), adjudicated, args.min_annotators)
         if result is None:
@@ -253,6 +314,9 @@ def main():
                 })
             continue
         maxim, vtype, source, n = result
+        if args.strict_review and maxim == 'unlabelable':
+            excluded.append(rid)
+            continue
         problem = validate(maxim, vtype)
         if problem:
             invalid.append((rid, problem))
@@ -271,6 +335,9 @@ def main():
             "n_annotators": n,
         })
 
+    if args.strict_review and (unresolved or invalid or len(resolved) + len(excluded) != len(sheet)):
+        print("Strict review left unresolved or invalid items; nothing frozen.", file=sys.stderr)
+        return 1
     if not resolved:
         print("Nothing resolved.", file=sys.stderr)
         return 1
@@ -301,6 +368,8 @@ def main():
         "label_source": dict(Counter(r["label_source"] for r in resolved)),
         "annotators": [Path(p).stem for p in args.annotations],
     }
+    if args.strict_review:
+        manifest["splits"]["test_natural_v2"]["excluded_unlabelable_ids"] = sorted(excluded)
     if TRAIN_PATH.exists():
         train_rows = read(TRAIN_PATH)
         manifest["splits"]["corpus_train"] = {
@@ -324,6 +393,8 @@ def main():
         print(f"Invalid    : {len(invalid)}")
         for rid, why in invalid[:5]:
             print(f"    {rid}: {why}")
+    if args.strict_review:
+        print(f"Excluded as unlabelable: {len(excluded)}")
     print(f"Threads    : {threads}")
     print(f"Labels     : {dict(dist.most_common())}")
     coop = dist.get("Cooperative", 0) / len(resolved)
