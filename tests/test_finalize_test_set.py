@@ -4,6 +4,7 @@ Run against fake annotator files so nothing depends on the real ones existing.
 """
 
 import csv
+import sys
 
 import pytest
 
@@ -205,3 +206,66 @@ def test_strict_review_requires_rationale_for_every_flagged_item(tmp_path):
     assert F.verify_review_inputs(source, [a, b], adj) == {rid: ("unlabelable", "")}
     with pytest.raises(ValueError, match="distinct"):
         F.verify_review_inputs(source, [a, a], adj)
+
+
+@pytest.fixture
+def freeze_cli(tmp_path, monkeypatch):
+    rid = "000000000001"
+    source = tmp_path / "candidate.csv"
+    row = {"row_id": rid, "context": "q?", "utterance": f"a-{rid}"}
+    write(source, [row], list(row))
+    a = annotator(tmp_path, "a", {rid: ("Relation", "flouting")})
+    b = annotator(tmp_path, "b", {rid: ("Relation", "flouting")})
+    records = F.read(b)
+    records[0]["notes"] = "Independent second judgment."
+    write(b, records, ANN_COLS)
+    train = tmp_path / "train.csv"
+    write(train, [
+        dict(row, maxim="Relation"),
+        dict(row_id="unrelated", context="Other question?", utterance="other answer", maxim="Quality"),
+    ], [*row, "maxim"])
+    out = tmp_path / "evaluation.csv"
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"splits": {}}\n')
+    monkeypatch.setattr(F, "QA_PAIRS_PATH", source)
+    monkeypatch.setattr(F, "ADJUDICATION_PATH", tmp_path / "adjudication.csv")
+    monkeypatch.setattr(F, "TRAIN_PATH", train)
+    monkeypatch.setattr(F, "OUT_PATH", out)
+    monkeypatch.setattr(F, "MANIFEST_PATH", manifest)
+    # Both files are present where the old code would have auto-discovered them.
+    monkeypatch.setattr(F, "ANNOTATIONS_DIR", a.parent, raising=False)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["finalize_test_set.py", *map(str, args)])
+        return F.main()
+
+    return run, a, b, train, out, manifest
+
+
+def test_default_cli_does_not_discover_or_write_unselected_exports(freeze_cli, capsys):
+    run, _, _, train, out, manifest = freeze_cli
+    originals = train.read_bytes(), manifest.read_bytes()
+    assert run() == 1
+    assert "Pass both human reviewer CSVs explicitly" in capsys.readouterr().err
+    assert (train.read_bytes(), manifest.read_bytes()) == originals
+    assert not out.exists()
+
+
+def test_default_cli_rejects_marked_model_even_when_explicitly_selected(freeze_cli, capsys):
+    run, a, b, train, out, manifest = freeze_cli
+    records = F.read(b)
+    records[0]["notes"] = "[model annotation] Agreements do not make this a human review."
+    write(b, records, ANN_COLS)
+    originals = train.read_bytes(), manifest.read_bytes()
+    assert run("--annotations", a, b) == 1
+    assert "model annotation is not a human review" in capsys.readouterr().err
+    assert (train.read_bytes(), manifest.read_bytes()) == originals
+    assert not out.exists()
+
+
+def test_default_cli_freezes_after_two_complete_explicit_exports(freeze_cli):
+    run, a, b, train, out, manifest = freeze_cli
+    assert run("--annotations", a, b) == 0
+    assert F.read(out)[0]["n_annotators"] == "2"
+    assert [r["row_id"] for r in F.read(train)] == ["unrelated"]
+    assert '"test_natural_v2"' in manifest.read_text()

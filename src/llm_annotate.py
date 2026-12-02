@@ -1,13 +1,13 @@
 """Run Claude as one annotator over an annotation sheet.
 
-Writes the same file annotate.py writes for a human, so agreement.py and
-finalize_test_set.py treat the model as one more annotator. The model sees
+Writes a marked, exploratory CSV for comparison with agreement.py, not for
+freezing or adjudicating the human evaluation split. The model sees
 exactly what a human annotator sees — the guidelines and the (context,
 utterance) pair — and nothing else: no subreddit, no gold label, no model
 prediction. Output is never written into the sheet itself, so it cannot
 anchor a human pass.
 
-    python3 src/llm_annotate.py                        # natural_qa_pairs -> data/test/annotations/<model>.csv
+    python3 src/llm_annotate.py                        # natural_qa_pairs -> results/model_annotations/<model>.csv
     python3 src/llm_annotate.py --limit 5              # smoke test
     python3 src/llm_annotate.py --sheet results/gold_recheck_sheet.csv \
                                 --out results/gold_recheck_<model>.csv
@@ -26,7 +26,8 @@ import anthropic
 from annotate import (
     MAXIM_CHOICES, VTYPE_CHOICES, append_annotation, done_ids, load_sheet,
 )
-from paths import DOCS_DIR, QA_PAIRS_PATH, TEST_DIR
+from paths import DOCS_DIR, QA_PAIRS_PATH, RESULTS_DIR
+from validate_annotation_exports import MODEL_NOTES_PREFIX
 
 GUIDELINES_PATH = DOCS_DIR / "annotation_guidelines.md"
 MODEL_DEFAULT = "claude-opus-5-5"
@@ -107,12 +108,12 @@ def main():
     ap.add_argument("--effort", default="medium",
                     choices=["low", "medium", "high", "xhigh", "max"])
     ap.add_argument("--out", default=None,
-                    help="default data/test/annotations/<model>.csv")
+                    help="default results/model_annotations/<model>.csv")
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--limit", type=int, default=None, help="label only the first N pending rows")
     args = ap.parse_args()
 
-    out = Path(args.out) if args.out else TEST_DIR / "annotations" / f"{args.model}.csv"
+    out = Path(args.out) if args.out else RESULTS_DIR / "model_annotations" / f"{args.model}.csv"
     rows = load_sheet(args.sheet)
     done = done_ids(out)
     pending = [r for r in rows if r["row_id"] not in done]
@@ -144,7 +145,7 @@ def main():
             continue
         try:
             append_annotation(out, row, j["maxim"], j["violation_type"],
-                              j["confidence_1_to_5"], j["notes"])
+                              j["confidence_1_to_5"], MODEL_NOTES_PREFIX + j["notes"])
             written += 1
         except ValueError as e:
             print(f"  {row['row_id']}: rejected: {e} — {j}", file=sys.stderr)

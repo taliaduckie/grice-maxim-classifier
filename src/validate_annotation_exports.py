@@ -10,6 +10,7 @@ from annotate import MAXIM_CHOICES, VTYPE_CHOICES
 SCHEMA = set(MAXIM_CHOICES)
 VTYPES = set(VTYPE_CHOICES)
 BASE = ("row_id", "context", "utterance")
+MODEL_NOTES_PREFIX = "[model annotation] "
 LABELS = ("maxim", "violation_type", "confidence_1_to_5", "notes")
 
 
@@ -42,6 +43,8 @@ def verify(source, sheet):
         if any(row[k] != source[rid][k] for k in BASE[1:]):
             raise ValueError(f"{sheet.name}: changed item text for {rid}")
         m, v, c, n = (row[k].strip() for k in LABELS)
+        if row["notes"].lstrip().startswith(MODEL_NOTES_PREFIX.rstrip()):
+            raise ValueError(f"{sheet.name}: model annotation is not a human review for {rid}")
         if m == "Cooperative":
             valid_v = v == "none"
         elif m == "unlabelable":

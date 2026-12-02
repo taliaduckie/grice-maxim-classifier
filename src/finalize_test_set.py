@@ -1,7 +1,7 @@
 """Turn finished annotations into a frozen natural test set.
 
 Inputs:
-    data/test/annotations/<name>.csv   one per annotator, as annotate.py writes
+    two explicit human reviewer CSVs   one per independent reviewer
     data/test/adjudication_sheet.csv   from agreement.py, with the
                                        adjudicated_* columns filled in (optional)
     data/derived/natural_qa_pairs.csv  the sheet that was annotated; supplies
@@ -10,8 +10,7 @@ Inputs:
 Label resolution per item, in order:
     1. an adjudicated label, if the sheet has one
     2. the unanimous label, if every annotator who saw it agrees
-    3. the only label, if just one annotator saw it (flagged single-annotator)
-    4. otherwise unresolved — written to data/test/unresolved.csv, not included
+    3. otherwise stop without writing; adjudicated unlabelable rows are excluded
 
 Outputs:
     data/test/test_natural_v2.csv      same columns as test_natural.csv, plus
@@ -20,8 +19,7 @@ Outputs:
     data/derived/corpus_train.csv      rows whose text appears in v2 removed
 
 Usage:
-    python3 src/finalize_test_set.py
-    python3 src/finalize_test_set.py --min-annotators 2
+    python3 src/finalize_test_set.py --annotations /private/a.csv /private/b.csv
     python3 src/finalize_test_set.py --overlap-report
 """
 
@@ -35,15 +33,13 @@ from pathlib import Path
 
 from labels import MAXIMS, VIOLATION_TYPES, normalize_violation_type
 from paths import (
-    DATA_DIR, MANIFEST_PATH, QA_PAIRS_PATH, TEST_DIR, TRAIN_PATH, rel,
+    MANIFEST_PATH, QA_PAIRS_PATH, TEST_DIR, TRAIN_PATH, rel,
 )
 from provenance import norm
 from validate_annotation_exports import BASE, LABELS, read_index, verify
 
-ANNOTATIONS_DIR = TEST_DIR / "annotations"
 ADJUDICATION_PATH = TEST_DIR / "adjudication_sheet.csv"
 OUT_PATH = TEST_DIR / "test_natural_v2.csv"
-UNRESOLVED_PATH = TEST_DIR / "unresolved.csv"
 
 OUT_COLUMNS = ["utterance", "context", "maxim", "violation_type", "source",
                "subreddit", "post_title", "row_id", "thread", "label_source",
@@ -254,14 +250,11 @@ def overlap_report(sheet_path, train_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--annotations", nargs="+",
-                    help="Explicit reviewer CSV paths (required under --strict-review).")
+    ap.add_argument("--annotations", nargs=2, metavar=("REVIEWER_A", "REVIEWER_B"),
+                    help="Two explicit, independent human reviewer CSVs (required for freezing).")
     ap.add_argument("--adjudication", default=str(ADJUDICATION_PATH))
     ap.add_argument("--sheet", default=str(QA_PAIRS_PATH))
-    ap.add_argument("--min-annotators", type=int, default=1,
-                    help="Items seen by fewer annotators are left unresolved.")
-    ap.add_argument("--strict-review", action="store_true",
-                    help="Require explicit files, two complete exports and all adjudications.")
+    ap.add_argument("--strict-review", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--out", default=str(OUT_PATH))
     ap.add_argument("--manifest", default=str(MANIFEST_PATH))
     ap.add_argument("--no-train-pull", action="store_true",
@@ -278,22 +271,13 @@ def main():
             return 1
         return 0
 
-    if args.strict_review:
-        try:
-            if not args.annotations:
-                raise ValueError("Pass both reviewer CSVs explicitly with --annotations.")
-            adjudicated = verify_review_inputs(
-                args.sheet, args.annotations, Path(args.adjudication))
-            args.min_annotators = 2
-        except (OSError, ValueError) as exc:
-            print(f"Cannot freeze natural v2: {exc}", file=sys.stderr)
-            return 1
-    else:
-        adjudicated = load_adjudications(Path(args.adjudication))
+    try:
         if not args.annotations:
-            args.annotations = sorted(str(p) for p in ANNOTATIONS_DIR.glob("*.csv"))
-    if not args.annotations:
-        print(f"No annotation files in {rel(ANNOTATIONS_DIR)}.", file=sys.stderr)
+            raise ValueError("Pass both human reviewer CSVs explicitly with --annotations.")
+        adjudicated = verify_review_inputs(
+            args.sheet, args.annotations, Path(args.adjudication))
+    except (OSError, ValueError) as exc:
+        print(f"Cannot freeze natural v2: {exc}", file=sys.stderr)
         return 1
 
     sheet = {r["row_id"]: r for r in read(args.sheet)}
@@ -304,7 +288,7 @@ def main():
 
     resolved, unresolved, invalid, excluded = [], [], [], []
     for rid, item in sheet.items():
-        result = resolve(rid, votes.get(rid, []), adjudicated, args.min_annotators)
+        result = resolve(rid, votes.get(rid, []), adjudicated, min_annotators=2)
         if result is None:
             if votes.get(rid):
                 unresolved.append({
@@ -314,7 +298,7 @@ def main():
                 })
             continue
         maxim, vtype, source, n = result
-        if args.strict_review and maxim == 'unlabelable':
+        if maxim == 'unlabelable':
             excluded.append(rid)
             continue
         problem = validate(maxim, vtype)
@@ -335,7 +319,7 @@ def main():
             "n_annotators": n,
         })
 
-    if args.strict_review and (unresolved or invalid or len(resolved) + len(excluded) != len(sheet)):
+    if unresolved or invalid or len(resolved) + len(excluded) != len(sheet):
         print("Strict review left unresolved or invalid items; nothing frozen.", file=sys.stderr)
         return 1
     if not resolved:
@@ -344,10 +328,6 @@ def main():
 
     out = Path(args.out)
     write_csv(out, resolved, OUT_COLUMNS)
-    unresolved_path = out.parent / UNRESOLVED_PATH.name
-    if unresolved:
-        write_csv(unresolved_path, unresolved, list(unresolved[0]))
-
     # ---- training pull ----------------------------------------------------
     n_pulled = 0
     if not args.no_train_pull and TRAIN_PATH.exists():
@@ -368,8 +348,7 @@ def main():
         "label_source": dict(Counter(r["label_source"] for r in resolved)),
         "annotators": [Path(p).stem for p in args.annotations],
     }
-    if args.strict_review:
-        manifest["splits"]["test_natural_v2"]["excluded_unlabelable_ids"] = sorted(excluded)
+    manifest["splits"]["test_natural_v2"]["excluded_unlabelable_ids"] = sorted(excluded)
     if TRAIN_PATH.exists():
         train_rows = read(TRAIN_PATH)
         manifest["splits"]["corpus_train"] = {
@@ -387,14 +366,7 @@ def main():
     print(f"\n{'='*64}\nTEST_NATURAL_V2\n{'='*64}")
     print(f"Resolved   : {len(resolved)} / {len(sheet)}   "
           f"({dict(src)})")
-    print(f"Unresolved : {len(unresolved)}"
-          + (f"   -> {rel(unresolved_path)}" if unresolved else ""))
-    if invalid:
-        print(f"Invalid    : {len(invalid)}")
-        for rid, why in invalid[:5]:
-            print(f"    {rid}: {why}")
-    if args.strict_review:
-        print(f"Excluded as unlabelable: {len(excluded)}")
+    print(f"Excluded as unlabelable: {len(excluded)}")
     print(f"Threads    : {threads}")
     print(f"Labels     : {dict(dist.most_common())}")
     coop = dist.get("Cooperative", 0) / len(resolved)
