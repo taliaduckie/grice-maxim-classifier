@@ -182,18 +182,20 @@ python -m pytest -q -rs --ignore=tests/test_training_utils.py --ignore=tests/tes
 
 Install the full requirements and the optional Anthropic SDK to run the full suite.
 Before labeling/finalizing the rebuilt natural set, run a read-only overlap
-audit of candidate answers against both columns of the training split:
+audit of candidate questions and answers against both columns of the training split:
 
 ```sh
 python src/finalize_test_set.py --overlap-report
 ```
 
 Use `--sheet PATH` to audit a different candidate or a finalized v2 file.
-The report counts affected candidate rows, unique answers, and unique training
-rows; it ignores case, whitespace and surrounding double quotes. It does not
-check paraphrases, shared threads, or other forms of leakage. An audit of the
-finalized v2 file against the post-finalization training split should show zero
-matches before retraining.
+The report includes the historical answer-only counts and separate whole-pair
+counts. Finalization removes training rows that share either field with a
+retained v2 pair, ignoring case, whitespace and surrounding double quotes.
+Check that `training_rows_matching_either_candidate_field` is zero when
+auditing the finalized v2 file against the refreshed training split.
+This is an exact-text check, not a check for paraphrases, shared threads, or
+other forms of leakage.
 
 Build the two private, blinded reviewer packets using the [annotation workflow](docs/annotation_guidelines.md#9-workflow).
 After two independent human annotation exports arrive, validate them before

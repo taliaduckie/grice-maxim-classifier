@@ -157,3 +157,22 @@ def test_overlap_report_rejects_missing_training_column(tmp_path):
     write(train, [{"utterance": "hit"}], ["utterance"])
     with pytest.raises(ValueError, match="missing columns: context"):
         F.overlap_report(sheet, train)
+
+
+def test_v2_questions_are_checked_against_both_training_fields(tmp_path):
+    sheet = tmp_path / "sheet.csv"
+    train = tmp_path / "train.csv"
+    write(sheet, [{"context": "Held-out question?", "utterance": "fresh reply"}],
+          ["context", "utterance"])
+    write(train, [
+        {"context": "held-out  question?", "utterance": "another reply"},
+        {"context": "other prompt", "utterance": "HELD-OUT QUESTION?"},
+        {"context": "other prompt", "utterance": "unrelated"},
+    ], ["context", "utterance"])
+    report = F.overlap_report(sheet, train)
+    assert report["training_rows_matching"] == 0
+    assert report["training_rows_matching_either_candidate_field"] == 2
+    assert report["candidate_pairs_with_either_text_matching"] == 1
+    kept, removed = F.pull_from_training(F.read(sheet), train)
+    assert removed == 2
+    assert [r["utterance"] for r in kept] == ["unrelated"]

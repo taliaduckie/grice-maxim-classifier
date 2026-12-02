@@ -135,9 +135,9 @@ def folded(text):
     return norm(text).casefold()
 
 
-def matching_training_rows(test_rows, train_rows):
+def matching_training_rows(test_rows, train_rows, *, test_fields=("utterance",)):
     """Return candidate texts, matched answer sets by field, and kept rows."""
-    answers = {folded(row["utterance"]) for row in test_rows} - {""}
+    answers = {folded(row.get(field, "")) for row in test_rows for field in test_fields} - {""}
     in_utterance, in_context, kept = set(), set(), []
     for row in train_rows:
         utterance, context = folded(row["utterance"]), folded(row["context"])
@@ -151,9 +151,9 @@ def matching_training_rows(test_rows, train_rows):
 
 
 def pull_from_training(test_rows, train_path):
-    """Remove training rows whose utterance or context text is a v2 answer."""
+    """Remove training rows sharing a v2 question or answer."""
     train = read(train_path)
-    _, _, _, kept = matching_training_rows(test_rows, train)
+    _, _, _, kept = matching_training_rows(test_rows, train, test_fields=("utterance", "context"))
     return kept, len(train) - len(kept)
 
 
@@ -171,13 +171,17 @@ def read_audit_rows(path, required):
 
 
 def overlap_report(sheet_path, train_path):
-    """Report normalized answer exposure counts without changing either split."""
+    """Report answer and whole-pair exposure without changing either split."""
     test_rows = read_audit_rows(sheet_path, {"utterance"})
     train_rows = read_audit_rows(train_path, {"utterance", "context"})
     answers, in_utterance, in_context, kept = matching_training_rows(test_rows, train_rows)
     if not answers:
         raise ValueError(f"{rel(sheet_path)} contains no nonblank answers")
     matches = in_utterance | in_context
+    pair_fields = ("utterance", "context")
+    texts, in_train_answer, in_train_context, pair_kept = matching_training_rows(
+        test_rows, train_rows, test_fields=pair_fields)
+    matched_texts = in_train_answer | in_train_context
     return {
         "sheet": rel(sheet_path),
         "sheet_sha256_16": file_hash(sheet_path),
@@ -191,6 +195,13 @@ def overlap_report(sheet_path, train_path):
         "unique_answers_in_either_training_column": len(matches),
         "training_rows": len(train_rows),
         "training_rows_matching": len(train_rows) - len(kept),
+        "candidate_pairs_with_either_text_matching": sum(
+            any(folded(r.get(k, "")) in matched_texts for k in pair_fields)
+            for r in test_rows
+        ),
+        "unique_candidate_texts": len(texts),
+        "unique_candidate_texts_matching": len(matched_texts),
+        "training_rows_matching_either_candidate_field": len(train_rows) - len(pair_kept),
     }
 
 
@@ -208,7 +219,7 @@ def main():
     ap.add_argument("--no-train-pull", action="store_true",
                     help="Do not rewrite corpus_train.csv.")
     ap.add_argument("--overlap-report", action="store_true",
-                    help="Read-only JSON audit of candidate answers against both training columns.")
+                    help="Read-only JSON audit of candidate questions and answers against both training columns.")
     args = ap.parse_args()
 
     if args.overlap_report:
@@ -273,9 +284,10 @@ def main():
     # ---- training pull ----------------------------------------------------
     n_pulled = 0
     if not args.no_train_pull and TRAIN_PATH.exists():
+        train_rows_before = read(TRAIN_PATH)
         kept, n_pulled = pull_from_training(resolved, TRAIN_PATH)
         if n_pulled:
-            write_csv(TRAIN_PATH, kept, list(kept[0]))
+            write_csv(TRAIN_PATH, kept, list(train_rows_before[0]))
 
     # ---- manifest ---------------------------------------------------------
     manifest_path = Path(args.manifest)
