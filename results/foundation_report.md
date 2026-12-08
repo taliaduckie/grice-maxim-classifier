@@ -8,15 +8,18 @@ Raw numbers: `results/baselines.json`. Test set frozen at `data/test/manifest.js
 
 ## 0. The finding, up front
 
-**On genuinely held-out natural data, no baseline beats chance.** The best macro
-F1 on `test_natural` is 0.254, 95% CI [0.13, 0.37]; random guessing from the
-class priors scores 0.212. TF-IDF + logistic regression is not statistically
-distinguishable from always guessing the majority class (McNemar p = 0.125).
+**On the held-out natural split, the best macro F1 was 0.254** (95% CI [0.13,
+0.37]), from synthetic-trained, utterance-only TF-IDF. Guessing from the class
+priors scored 0.212. In a separate comparison, combined-training TF-IDF with
+context got 4/50 correct versus 0/50 for the majority baseline (paired accuracy,
+exact McNemar p = 0.125). That test does not compare the best macro-F1 model
+with chance.
 
-**On the synthetic corpus, a model that cannot read words scores 0.599** — 88%
-of the best lexical model's 0.681, and the gap is not significant (p = 0.345).
-The 13 features it uses are lengths, punctuation counts, and word overlap. The
-synthetic corpus is separable by shape alone.
+**On the held-out synthetic split, surface features alone scored 0.599 macro
+F1**, compared with 0.681 for character n-grams. The surface model uses 13
+features, including lengths, punctuation counts, and word overlap. The separate
+paired accuracy comparison was 44/73 versus 50/73 correct (exact McNemar
+p = 0.345); it does not test the macro-F1 gap.
 
 Those two results together are the paper. Not "we built a classifier."
 
@@ -131,7 +134,10 @@ interval on `test_natural` also overlaps every other model's. With 50 items
 there is no resolving power to distinguish these — which is itself a result
 about the evaluation, and the reason `test_natural_pending.csv` exists.
 
-## 5. Significance tests (exact McNemar, paired)
+## 5. Paired accuracy tests (exact McNemar)
+
+These tests compare whether each model got the same items right or wrong, not
+whether their macro F1 differs. The first three rows use combined-training models.
 
 | Comparison | test_natural | test_synthetic |
 |---|---|---|
@@ -143,9 +149,9 @@ about the evaluation, and the reason `test_natural_pending.csv` exists.
 
 Three things fall out:
 
-1. **Lexical content does not significantly beat surface statistics** on either
-   test set. On the synthetic corpus both score well; the model reading actual
-   words is not doing meaningfully better than one counting characters.
+1. **The listed lexical-versus-surface comparisons do not detect a paired
+   accuracy difference** on either split. This does not establish equivalence or
+   rule out a difference in macro F1.
 2. **Context does not help** (item 3). Adding the prior turn to the TF-IDF
    features changes nothing on natural data and slightly *hurts* on synthetic.
    Worth re-testing at RoBERTa scale before concluding anything general, since a
