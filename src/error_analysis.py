@@ -26,7 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ablations import CONFIGS, load
+from ablation_configs import CONFIGS
+from provenance import load_labelled as load
 from labels import MAXIMS
 from paths import RESULTS_DIR, TEST_NATURAL, TEST_SYNTHETIC
 ABLATIONS = RESULTS_DIR / "ablations.json"

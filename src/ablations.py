@@ -39,6 +39,7 @@ from sklearn.model_selection import train_test_split
 from torch.utils.data import Dataset
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
+from ablation_configs import CONFIGS
 from labels import MAXIMS
 from provenance import load_labelled as load
 from metrics import bootstrap_ci, macro_f1, present_labels
@@ -53,13 +54,6 @@ LABEL2ID = {m: i for i, m in enumerate(MAXIMS)}
 ID2LABEL = {i: m for m, i in LABEL2ID.items()}
 
 DEV_FRACTION = 0.15
-
-CONFIGS = {
-    "A": {"context": False, "sources": ["synthetic"]},
-    "B": {"context": True, "sources": ["synthetic"]},
-    "C": {"context": True, "sources": ["natural"]},
-    "D": {"context": True, "sources": ["synthetic", "natural"]},
-}
 
 SCRATCH = Path(os.environ.get(
     "GRICE_SCRATCH",
